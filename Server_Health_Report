@@ -1,0 +1,69 @@
+# ===============================
+# Server Health Check Script
+# ===============================
+
+$ServerName = $env:COMPUTERNAME
+$Report = @()
+
+# Uptime
+$Uptime = (Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+
+# CPU Usage
+$CPU = Get-CimInstance Win32_Processor |
+       Measure-Object -Property LoadPercentage -Average |
+       Select-Object -ExpandProperty Average
+
+# Memory Usage
+$OS = Get-CimInstance Win32_OperatingSystem
+$TotalRAM = [math]::Round($OS.TotalVisibleMemorySize / 1MB, 2)
+$FreeRAM  = [math]::Round($OS.FreePhysicalMemory / 1MB, 2)
+$UsedRAM  = [math]::Round($TotalRAM - $FreeRAM, 2)
+
+# Disk Usage
+$Disks = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" |
+         Select-Object DeviceID,
+         @{Name="FreeGB";Expression={[math]::Round($_.FreeSpace/1GB,2)}},
+         @{Name="TotalGB";Expression={[math]::Round($_.Size/1GB,2)}}
+
+# Critical Services
+$Services = Get-Service -Name WinRM,TermService,W32Time |
+            Select-Object Name,Status
+
+# Event Log Errors (Last 24 Hours)
+$Errors = Get-WinEvent -FilterHashtable @{
+    LogName = 'System'
+    Level = 2
+    StartTime = (Get-Date).AddDays(-1)
+} -ErrorAction SilentlyContinue
+
+# RDP Status
+$RDP = (Get-ItemProperty `
+    "HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server").fDenyTSConnections
+$RDPStatus = if ($RDP -eq 0) { "Enabled" } else { "Disabled" }
+
+# Build Report
+$Report += "Server Name: $ServerName"
+$Report += "Uptime: $($Uptime.Days) Days"
+$Report += "CPU Usage: $CPU %"
+$Report += "Memory Used: $UsedRAM GB / $TotalRAM GB"
+$Report += "RDP Status: $RDPStatus"
+$Report += ""
+$Report += "Disk Usage:"
+$Disks | ForEach-Object {
+    $Report += "$($_.DeviceID) - Free: $($_.FreeGB) GB / Total: $($_.TotalGB) GB"
+}
+$Report += ""
+$Report += "Critical Services:"
+$Services | ForEach-Object {
+    $Report += "$($_.Name): $($_.Status)"
+}
+$Report += ""
+$Report += "System Errors (Last 24 Hours): $($Errors.Count)"
+
+# Output
+$OutputPath = "C:\Temp"
+if (!(Test-Path $OutputPath)) {
+    New-Item -ItemType Directory -Path $OutputPath
+}
+
+$Report | Out-File "$OutputPath\Server_Health_Report.txt"
